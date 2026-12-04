@@ -1213,6 +1213,9 @@ impl Reader {
                 }
                 if screens_on {
                     match &screen {
+                        // (no page up: looked for 20 times a second, not on every frame — a page comes up and
+                        // stays; it shows up at most 50 ms later, and the frames between cost nothing)
+                        None if !pages_look_due() => {}
                         None => {
                             if let Some(p) = &pages {
                                 for id in &script_pages {
@@ -2126,7 +2129,9 @@ impl Reader {
                         let ocr = ocr.reader(c.reader_paddle(&format!("area:{}", area.id)));
                         let accurate = ocr.is_accurate();
                         let crop = Crop::from_frame(&frame.rgba, fw, fh, area.x, area.y, area.w, area.h);
-                        let (words, sure) = match (accurate.then(|| same_read(&area.id, &frame.rgba, fw, fh, area)).flatten(), &crop) {
+                        // (the same picture as at the last reading, by whichever reader: its words again, not read anew
+                        // — an instruction stays up for seconds; read anew every 2 s all the same)
+                        let (words, sure) = match (same_read(&area.id, &frame.rgba, fw, fh, area), &crop) {
                             (Some(again), _) => {
                                 again
                             }
@@ -2140,9 +2145,7 @@ impl Reader {
                                         w.rect = (w.rect.0, w.rect.1 + (w.rect.3 - inner) / 2, w.rect.2, inner.max(1));
                                     }
                                 }
-                                if accurate {
-                                    keep_read(&area.id, &frame.rgba, fw, fh, area, &got.0, got.1);
-                                }
+                                keep_read(&area.id, &frame.rgba, fw, fh, area, &got.0, got.1);
                                 got
                             }
                             (None, None) => (Vec::new(), true),
@@ -2912,6 +2915,20 @@ struct PhoneRead {
 /// changed with each reading of a phone held up, a moment apart, and were hard to read.
 const SHOWN_FOR: Duration = Duration::from_secs(2);
 static PHONE_READ: Mutex<Option<PhoneRead>> = Mutex::new(None);
+/// When the picture was last looked over for a phone (see `phone_whole`).
+static PHONE_LOOKED: Mutex<Option<Instant>> = Mutex::new(None);
+/// When the game's pages were last looked for (see `pages_look_due`).
+static PAGES_LOOKED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether it's time to look for the game's pages again (20 times a second while none is up).
+fn pages_look_due() -> bool {
+    let mut l = PAGES_LOOKED.lock().unwrap();
+    if l.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
+        return false;
+    }
+    *l = Some(Instant::now());
+    true
+}
 
 /// GTA VI's phone read whole (phone_read.rs): once its screen is still, its picture is read in one go and
 /// its messages translated; they're drawn in a second phone put beside the game's once and left there (the
@@ -2949,6 +2966,15 @@ fn phone_whole(ctx: &Context, c: &Config, f: &FrameData, ocr: &Ocr) -> bool {
     let now = Instant::now();
     let since = |t: Instant| now.saturating_duration_since(t);
     let mut guard = PHONE_READ.lock().unwrap();
+    // (no phone up for a while: looked for 6 times a second, not on every frame — a phone is taken out and
+    // held up for seconds, and each look goes over the whole picture at up to 17 levels of light)
+    if guard.as_ref().is_none_or(|s| since(s.seen) > Duration::from_millis(1500)) {
+        let mut looked = PHONE_LOOKED.lock().unwrap();
+        if looked.is_some_and(|t| since(t) < Duration::from_millis(160)) {
+            return false;
+        }
+        *looked = Some(now);
+    }
     // (a phone with text on it: behind the pause menu it's a blur)
     let found = crate::phone::find_phone(&f.rgba, f.w, f.h)
         .map(|s| crate::phone::steady_screen(&mut PHONE_SCREEN.lock().unwrap(), s, now))
