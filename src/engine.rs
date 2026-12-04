@@ -2129,9 +2129,7 @@ impl Reader {
                         let ocr = ocr.reader(c.reader_paddle(&format!("area:{}", area.id)));
                         let accurate = ocr.is_accurate();
                         let crop = Crop::from_frame(&frame.rgba, fw, fh, area.x, area.y, area.w, area.h);
-                        // (the same picture as at the last reading, by whichever reader: its words again, not read anew
-                        // — an instruction stays up for seconds; read anew every 2 s all the same)
-                        let (words, sure) = match (same_read(&area.id, &frame.rgba, fw, fh, area), &crop) {
+                        let (words, sure) = match (accurate.then(|| same_read(&area.id, &frame.rgba, fw, fh, area)).flatten(), &crop) {
                             (Some(again), _) => {
                                 again
                             }
@@ -2145,7 +2143,9 @@ impl Reader {
                                         w.rect = (w.rect.0, w.rect.1 + (w.rect.3 - inner) / 2, w.rect.2, inner.max(1));
                                     }
                                 }
-                                keep_read(&area.id, &frame.rgba, fw, fh, area, &got.0, got.1);
+                                if accurate {
+                                    keep_read(&area.id, &frame.rgba, fw, fh, area, &got.0, got.1);
+                                }
                                 got
                             }
                             (None, None) => (Vec::new(), true),
