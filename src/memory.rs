@@ -671,6 +671,15 @@ impl Memory {
         self.restyled.insert(key, e.ar);
     }
 
+    /// Keep a ready line's rewrite given as a template, as the pack has it (`{n}` icons, `<cK>` colours).
+    pub fn put_restyled_template(&mut self, line: &str, ar: &str) {
+        let key = key_of(line);
+        let e = Entry { en: key.clone(), ar: ar.to_string(), source: "restyled".into(), style: STYLE };
+        let path = self.dir.join(format!("restyled-{}.dat", self.lang));
+        append_sealed(&path, &format!("restyled/{}", self.lang), [serde_json::to_string(&e).unwrap_or_default()]);
+        self.restyled.insert(key, e.ar);
+    }
+
     /// Forget the live translations (the lines log stays).
     pub fn clear(&mut self) {
         let _ = std::fs::remove_file(&self.path);
