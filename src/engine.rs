@@ -3483,6 +3483,28 @@ fn translate_line(
             remembered = None; // the translator below answers from the phrasebook, and memory is updated
         }
     }
+    // A ready (reviewed) line, with a language model translating into Arabic: shown as the model rewrites it in the
+    // way of asking now — the player's dialect, the line's own tone — once, then kept; the ready line gives the
+    // names and terms. (Its rewrite failed: the ready line as it is.)
+    if remembered.as_ref().is_some_and(|(_, src)| src == "reviewed") && c.target_lang == "ar" && matches!(c.engine.as_str(), "claude" | "openai") {
+        let again = memory.lock().unwrap().restyled(en, icons, phrases);
+        if let Some(segs) = again {
+            return (Ok(tr.recolor(c, segs, phrases, status)), true);
+        }
+        let ready: String = remembered.as_ref().map(|(segs, _)| segs.iter().map(|s| s.0.as_str()).collect()).unwrap_or_default();
+        let mut c2 = c.clone();
+        c2.llm_notes = format!(
+            "A ready translation of this NEW line exists: «{}». Keep its names and terms, but write it in the target dialect above and with the English line's exact tone and strength.\n{}",
+            ready.trim(),
+            c.llm_notes.trim()
+        );
+        if let Ok(segs) = tr.translate(&c2, en, phrases, icons, status) {
+            if translate::keeps_terms(en, &segs.iter().map(|s| s.0.as_str()).collect::<String>()) {
+                memory.lock().unwrap().put_restyled(en, &segs);
+                return (Ok(segs), false);
+            }
+        }
+    }
     let hit = remembered.is_some();
     let result = match remembered {
         // (coloured here when the remembered line has no colours but the game highlights a word)

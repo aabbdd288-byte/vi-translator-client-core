@@ -75,6 +75,10 @@ pub struct Memory {
     /// translations downloaded in the background, by language (the one in use is applied; the others
     /// wait for a switch back): kept through reload, clear and language switches
     packs: HashMap<String, Vec<Entry>>,
+    /// The ready (reviewed) lines as the player's translator rewrote them in the way of asking now (`STYLE`:
+    /// their dialect, the line's own tone), by English key; kept in `restyled-<lang>.dat`. The reviewed line
+    /// stays as it was (it gives the names and terms); this is shown in its place.
+    restyled: HashMap<String, String>,
     /// the downloaded translations are used (VI Translator's ready translations, `Config::shared_translations`):
     /// off, they're kept in `packs` but not in the map, and only the player's own lines are found
     use_packs: bool,
@@ -370,7 +374,17 @@ impl Memory {
                 }
             }
         }
-        let mut m = Self { dir, lang: lang.to_string(), path, map: HashMap::new(), index: HashMap::new(), hits: 0, misses: 0, hit_ms: 0.0, miss_ms: 0.0, packs: HashMap::new(), use_packs: true, near_cache: Default::default() };
+        let mut restyled = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(dir.join(format!("restyled-{lang}.dat"))) {
+            for line in text.lines() {
+                if let Some(e) = secure::open(&format!("restyled/{lang}"), line).and_then(|j| serde_json::from_str::<Entry>(&j).ok()) {
+                    if e.style == STYLE {
+                        restyled.insert(e.en, e.ar);
+                    }
+                }
+            }
+        }
+        let mut m = Self { dir, lang: lang.to_string(), path, map: HashMap::new(), index: HashMap::new(), hits: 0, misses: 0, hit_ms: 0.0, miss_ms: 0.0, packs: HashMap::new(), use_packs: true, near_cache: Default::default(), restyled };
         for (k, e) in map {
             m.insert(k, e);
         }
@@ -640,9 +654,27 @@ impl Memory {
         }
     }
 
+    /// A ready line as rewritten in the way of asking now (see `restyled`), with this frame's icons and colours.
+    pub fn restyled(&self, line: &str, icons: &[String], phrases: &[(String, String)]) -> Option<Segments> {
+        self.restyled.get(&key_of(line)).map(|ar| fill(ar, icons, phrases))
+    }
+
+    /// Keep a ready line's rewrite (see `restyled`).
+    pub fn put_restyled(&mut self, line: &str, segs: &Segments) {
+        let key = key_of(line);
+        if key.is_empty() || segs.iter().all(|(t, c)| t.trim().is_empty() && c.is_none()) {
+            return;
+        }
+        let e = Entry { en: key.clone(), ar: to_template(segs), source: "restyled".into(), style: STYLE };
+        let path = self.dir.join(format!("restyled-{}.dat", self.lang));
+        append_sealed(&path, &format!("restyled/{}", self.lang), [serde_json::to_string(&e).unwrap_or_default()]);
+        self.restyled.insert(key, e.ar);
+    }
+
     /// Forget the live translations (the lines log stays).
     pub fn clear(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.dir.join(format!("restyled-{}.dat", self.lang)));
         let (packs, use_packs) = (std::mem::take(&mut self.packs), self.use_packs);
         *self = Self::load(self.dir.clone(), &self.lang);
         self.use_packs = use_packs;
@@ -795,6 +827,19 @@ mod tests {
             Some(c) => format!("<{t}|{c}>"),
             None => t.clone(),
         }).collect()
+    }
+
+    #[test]
+    fn a_ready_lines_rewrite_is_kept_beside_it() {
+        let path = std::env::temp_dir().join(format!("vi-translator-restyle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut m = Memory::load(path.clone(), "ar");
+        m.set_shared("ar", vec![Entry { en: "get in the car".into(), ar: "اركب السيارة.".into(), source: "reviewed".into(), style: 0 }]);
+        assert!(m.restyled("Get in the car.", &[], &[]).is_none());
+        m.put_restyled("Get in the car.", &vec![("اركب السيارة يا رجال.".into(), None)]);
+        let m = Memory::load(path.clone(), "ar");
+        assert_eq!(m.restyled("get in the car", &[], &[]).unwrap()[0].0, "اركب السيارة يا رجال.");
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     #[test]
