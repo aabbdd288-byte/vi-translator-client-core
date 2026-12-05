@@ -349,7 +349,7 @@ const DIALECTS: [(&str, &str); 5] = [
     ("egyptian", "Egyptian Arabic dialect (اللهجة المصرية)"),
     ("gulf", "Gulf Arabic dialect (اللهجة الخليجية)"),
     ("levantine", "Levantine Arabic dialect (اللهجة الشامية)"),
-    ("saudi", "Saudi Arabic dialect (اللهجة السعودية): everyday speech as young Saudis talk, understood across the Kingdom"),
+    ("saudi", "Saudi Arabic dialect (اللهجة السعودية), as young Saudis actually talk (Najdi/Hijazi everyday speech understood across the Kingdom): وش، ليش، وين، كذا، الحين، يبي/أبي، زين، خلاص، يا رجال، يا خوي، مب/مو، ترى، يمديك، بعدين — never Modern Standard Arabic (no سوف، لماذا، ماذا، هذا الأمر، إنني) and never Egyptian or Levantine words"),
 ];
 
 /// The most of the player's notes that goes into a prompt (they are sent with every line).
@@ -767,8 +767,15 @@ impl Translator {
              Target language: {target}.\n\
              Rules:\n\
              - Output ONLY the {name} translation of the NEW line. No quotes, notes or English.\n\
-             - Keep it short enough to read in 2-3 seconds; meaning and tone over literal wording.\n\
-             - Translate slang, jokes and insults naturally (tone down only the most graphic slurs).\n\
+             - Keep it short enough to read in 2-3 seconds, but faithful: say exactly what the line says, with its\n\
+               meaning, attitude and intensity. Never add or drop meaning.\n\
+             - Match the register exactly. Rude stays rude, crude stays crude: swearing, insults, sexual and\n\
+               vulgar talk are translated with the Saudi words of the same strength (e.g. fuck/shit/bitch/asshole\n\
+               by their real Saudi equivalents). Never soften, censor, euphemise, moralise or make it more polite;\n\
+               never make a neutral line ruder either. Polite stays polite.\n\
+             - Be consistent: a name, place, item or recurring term keeps the same Arabic every time; follow how\n\
+               the earlier lines rendered it. Keep names of people, places, brands and vehicles as they sound.\n\
+             - Menu items, buttons and map labels: short, clear Saudi wording a player would use.\n\
              - The line came from OCR and may have small errors; silently fix obvious ones.\n\
              - Use earlier lines only as context; never re-translate them.\n\
              - Words wrapped in tags like <c1>...</c1> are highlighted in the game. Wrap the {name} words that\n\
@@ -896,6 +903,7 @@ impl Translator {
              - Use the whole screen as context (a menu, a map, a phone, a mission briefing) for the right words.\n\
              - Keep names of people, places, brands, vehicles and numbers as they are.\n\
              - Menu items, tabs and buttons stay short; sentences read naturally.\n\
+             - Faithful to each block's tone: rude or vulgar text stays as strong, never softened or censored.\n\
              - A block that is not real text (OCR noise, a logo) gets an empty string.{notes}",
             notes = player_notes(cfg)
         );
@@ -1381,7 +1389,8 @@ fn split_icon_tags(segs: Segments, icons: &[String]) -> Segments {
 /// Spoken forms translators don't know, in their plain form ("C'mon" -> "Come on").
 /// Words never shown, and the milder ones used instead, per target language: the stem, so every
 /// form follows ("العاهرة", "كالعاهرة", "عاهرات" → "الساقطة", "كالساقطة", "ساقطات").
-const POLITE: &[(&str, &str, &str)] = &[("ar", "عاهر", "ساقط")];
+/// (none now: the player asked for the lines as strong as the game says them)
+const POLITE: &[(&str, &str, &str)] = &[];
 
 /// The translation with its harsh words replaced by milder ones (also for lines from the memory,
 /// saved before a word was added).
@@ -1499,12 +1508,9 @@ mod term_tests {
     use super::protect_terms as p;
     use super::polite;
     #[test]
-    fn harsh_words_are_softened() {
+    fn harsh_words_are_kept_as_said() {
         let segs = vec![("لكنه يقود كالعاهرة، لذا...".to_string(), None), ("العاهرات".to_string(), Some("#ff0000".to_string()))];
-        let out = polite("ar", segs.clone());
-        assert_eq!(out[0].0, "لكنه يقود كالساقطة، لذا...");
-        assert_eq!(out[1], ("الساقطات".to_string(), Some("#ff0000".to_string())));
-        // other languages: as they are
+        assert_eq!(polite("ar", segs.clone()), segs);
         assert_eq!(polite("fr", segs.clone()), segs);
     }
 

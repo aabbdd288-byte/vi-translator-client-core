@@ -28,6 +28,8 @@ use crate::{Paths, Sink, langs, pagescript, phrasebook, screens, speaker};
 pub const SCREEN_REASON: &str = "__screen_reason";
 /// Translation jobs for pause-menu text (results go to Live::menu_cache).
 pub const MENU_TEXT: &str = "__menu";
+/// How many of a page's words are asked of an online translator at once.
+const MENU_AT_ONCE: usize = 8;
 
 /// What the reading shares with the host and the other threads.
 #[derive(Clone)]
@@ -3150,6 +3152,7 @@ fn translate_loop(ctx: Context, latest: Arc<Mutex<HashMap<String, u64>>>, jobs: 
     // newest first (the tab on screen now before an old backlog): a menu full of text never holds a
     // subtitle up for more than the one menu line being translated.
     let (mut lines_q, mut menu_q) = (std::collections::VecDeque::new(), std::collections::VecDeque::<Job>::new());
+    let mut menu_helpers: Vec<Translator> = Vec::new();
     loop {
         if lines_q.is_empty() && menu_q.is_empty() {
             match jobs.recv() {
@@ -3164,6 +3167,47 @@ fn translate_loop(ctx: Context, latest: Arc<Mutex<HashMap<String, u64>>>, jobs: 
             } else {
                 lines_q.push_back(j);
             }
+        }
+        // A page's words with no subtitle waiting, from a translator on the internet: up to 8 of them asked at once
+        // (newest first), each by a translator of its own kept for the next page — a map or a menu of 20 words
+        // came word after word, the last one 20 answers later; now in the time of 3. (The offline translator
+        // holds one model: still one after another.)
+        if lines_q.is_empty() && menu_q.len() > 1 && cfg.lock().unwrap().engine != "local" {
+            let c = cfg.lock().unwrap().clone();
+            let batch: Vec<Job> = (0..MENU_AT_ONCE).map_while(|_| menu_q.pop_back()).collect();
+            while menu_helpers.len() < batch.len() {
+                menu_helpers.push(Translator::new(paths.model_dir()));
+            }
+            let t_translate = Instant::now();
+            let results: Vec<(String, String)> = std::thread::scope(|sc| {
+                let handles: Vec<_> = batch
+                    .iter()
+                    .zip(menu_helpers.iter_mut())
+                    .map(|(job, helper)| {
+                        let (c, memory) = (&c, &memory);
+                        sc.spawn(move || {
+                            let (r, _) = translate_spoken(helper, c, memory, &job.en, &job.icons, &job.phrases, &|_| {});
+                            (job.en.clone(), r.map(|segs| segs.iter().map(|s| s.0.as_str()).collect::<String>()).unwrap_or_default())
+                        })
+                    })
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            perf_note(PerfKind::Translate, t_translate.elapsed().as_secs_f64() * 1000.0);
+            for h in menu_helpers.iter_mut() {
+                tr.cost_usd += std::mem::take(&mut h.cost_usd);
+            }
+            let mut mc = shared.menu_cache.lock().unwrap();
+            if mc.lang == c.target_lang {
+                for (en, ar) in results {
+                    if ar.trim().is_empty() {
+                        shared.menu_failed.lock().unwrap().push(en);
+                    } else {
+                        mc.map.insert(en, ar.trim().to_string());
+                    }
+                }
+            }
+            continue;
         }
         let Some(job) = lines_q.pop_front().or_else(|| menu_q.pop_back()) else { continue };
         // Skip text that was already replaced on screen while we were busy. (Pause-menu lines

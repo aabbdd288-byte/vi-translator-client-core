@@ -29,6 +29,23 @@ pub struct Entry {
     pub ar: String,
     /// which translator made it ("claude", "deepl", "local", "phrasebook", "reviewed" …)
     pub source: String,
+    /// the way of translating it was made in (`STYLE`); 0 for lines from before, and for the reviewed and
+    /// phrasebook ones, which don't change with it
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub style: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+/// The way the translators are asked now: 1 = faithful to the line's tone (insults as strong as said, in the
+/// player's dialect). A translator's line made before it is translated again when next seen, and replaced.
+pub const STYLE: u8 = 1;
+
+/// A translator's line made in an earlier way of asking (see `STYLE`).
+fn stale(e: &Entry) -> bool {
+    !matches!(e.source.as_str(), "reviewed" | "phrasebook") && e.style < STYLE
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -465,6 +482,9 @@ impl Memory {
             return None;
         }
         let e = self.find(&key)?;
+        if stale(e) {
+            return None;
+        }
         let ar = if e.en == key { e.ar.clone() } else { renumbered(&e.ar, line)? };
         Some((fill(&ar, icons, phrases), e.source.clone()))
     }
@@ -588,9 +608,10 @@ impl Memory {
         if self.map.get(&key).is_some_and(|old| rank(&old.source) > rank(source)) {
             return;
         }
-        let e = Entry { en: key.clone(), ar: to_template(segs), source: source.into() };
+        let style = if matches!(source, "reviewed" | "phrasebook") { 0 } else { STYLE };
+        let e = Entry { en: key.clone(), ar: to_template(segs), source: source.into(), style };
         // (the same again adds nothing: the file only grows with what's new)
-        if self.map.get(&key).is_some_and(|old| old.ar == e.ar && old.source == e.source) {
+        if self.map.get(&key).is_some_and(|old| old.ar == e.ar && old.source == e.source && old.style == e.style) {
             return;
         }
         append_sealed(&self.path, &format!("memory/{}", self.lang), [serde_json::to_string(&e).unwrap_or_default()]);
@@ -791,27 +812,28 @@ mod tests {
         assert!(!path.join("memory.jsonl").exists(), "the plain file is converted, then removed");
         let dat = std::fs::read_to_string(path.join("memory-ar.dat")).unwrap();
         assert!(!dat.contains("take cover") && !dat.contains("احتمِ"), "nothing readable on disk");
-        assert!(m.get("Take cover!", &[], &[]).is_some(), "still remembered");
+        assert!(m.knows("Take cover!"), "still remembered");
+        assert!(m.get("Take cover!", &[], &[]).is_none(), "but made before the way of asking changed: asked again");
         m.put("Get in the car.", &vec![("اركب السيارة.".into(), None)], "local");
         // after a restart: the same lines, read back from the encrypted file
         let mut m = Memory::load(path.clone(), "ar");
         assert_eq!(m.get("get in the car", &[], &[]).unwrap().0[0].0, "اركب السيارة.");
         // a shared pack with "take cover": it wins, and the local line leaves the file
-        m.set_shared("ar", vec![Entry { en: "take cover".into(), ar: "احتمِ بساتر!".into(), source: "reviewed".into() }]);
+        m.set_shared("ar", vec![Entry { en: "take cover".into(), ar: "احتمِ بساتر!".into(), source: "reviewed".into(), style: 0 }]);
         assert_eq!(m.get("take cover", &[], &[]).unwrap().1, "reviewed");
         let m2 = Memory::load(path.clone(), "ar");
         assert!(m2.get("take cover", &[], &[]).is_none(), "the player's own line for it is gone");
-        assert!(m2.get("follow me", &[], &[]).is_some(), "lines the pack doesn't have stay");
+        assert!(m2.knows("follow me"), "lines the pack doesn't have stay");
         // a pack for another language (the player switched languages meanwhile): not taken
         let mut m3 = Memory::load(path.clone(), "ar");
-        m3.set_shared("ar", vec![Entry { en: "take cover".into(), ar: "احتمِ بساتر!".into(), source: "reviewed".into() }]);
-        m3.set_shared("hi", vec![Entry { en: "follow me".into(), ar: "मेरे पीछे आओ".into(), source: "reviewed".into() }]);
-        assert_ne!(m3.get("follow me", &[], &[]).unwrap().1, "reviewed");
+        m3.set_shared("ar", vec![Entry { en: "take cover".into(), ar: "احتمِ بساتر!".into(), source: "reviewed".into(), style: 0 }]);
+        m3.set_shared("hi", vec![Entry { en: "follow me".into(), ar: "मेरे पीछे आओ".into(), source: "reviewed".into(), style: 0 }]);
+        assert_ne!(m3.get("follow me", &[], &[]).map(|g| g.1), Some("reviewed".to_string()));
         // a line taken out of the pack on the server: not used any more
         m3.set_shared("ar", vec![]);
         assert!(m3.get("take cover", &[], &[]).is_none());
         // switching languages and back (before the next download): the download is used again
-        m3.set_shared("ar", vec![Entry { en: "take cover".into(), ar: "احتمِ بساتر!".into(), source: "reviewed".into() }]);
+        m3.set_shared("ar", vec![Entry { en: "take cover".into(), ar: "احتمِ بساتر!".into(), source: "reviewed".into(), style: 0 }]);
         m3.set_lang("hi");
         assert_eq!(m3.lang(), "hi");
         assert_eq!(m3.get("follow me", &[], &[]).unwrap().1, "reviewed", "hi's own download, kept from before");
@@ -825,7 +847,7 @@ mod tests {
     fn ready_translations_off_leaves_the_pack_out_and_keeps_the_players_own_lines() {
         let path = std::env::temp_dir().join(format!("vi-translator-noshared-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        let reviewed = |en: &str, ar: &str| Entry { en: key_of(en), ar: ar.into(), source: "reviewed".into() };
+        let reviewed = |en: &str, ar: &str| Entry { en: key_of(en), ar: ar.into(), source: "reviewed".into(), style: 0 };
         let mut m = Memory::load(path.clone(), "ar");
         m.put("Follow me.", &vec![("اتبعني.".into(), None)], "claude");
         m.set_shared("ar", vec![reviewed("Take cover!", "احتمِ بساتر!")]);
@@ -970,7 +992,7 @@ mod perf {
             let _ = std::fs::remove_dir_all(&path);
             Memory::load(path, "ar")
         };
-        let add = |m: &mut Memory, en: &str, ar: &str| m.insert(key_of(en), Entry { en: key_of(en), ar: ar.into(), source: "reviewed".into() });
+        let add = |m: &mut Memory, en: &str, ar: &str| m.insert(key_of(en), Entry { en: key_of(en), ar: ar.into(), source: "reviewed".into(), style: 0 });
         // the game's time token in a reviewed line, and another time: "16:24" read
         let mut m = fresh("a");
         add(&mut m, "The next bus is estimated to arrive at ~1T~.", "من المتوقع أن تصل الحافلة التالية في ~1T~.");
@@ -996,7 +1018,7 @@ mod perf {
         let mut m = Memory::load(path.clone(), "ar");
         for i in 0..5000 {
             let en = format!("This is game line number {i} about the heist and the cops near the bank");
-            m.insert(key_of(&en), Entry { en: key_of(&en), ar: "نص".into(), source: "local".into() });
+            m.insert(key_of(&en), Entry { en: key_of(&en), ar: "نص".into(), source: "local".into(), style: 0 });
         }
         let t = std::time::Instant::now();
         let hit = m.knows("This is game line number 4321 about the heist and the cops near the bank");
